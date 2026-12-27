@@ -55,6 +55,7 @@ rustdoc-args = ["--generate-link-to-definition"]
 
 [features]
 capture = ["dep:egui"]
+legacy-macos-angle = ["wgpu/angle"]
 default = [
     "fragile-send-sync-non-atomic-wasm",
     "macos-window-resize-jitter-fix",

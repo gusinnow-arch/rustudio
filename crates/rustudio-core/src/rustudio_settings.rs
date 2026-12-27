@@ -1698,6 +1698,9 @@ pub fn weak_gpu() -> bool {
     WEAK_GPU.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Only the explicitly built Intel macOS OpenGL profile; not a GPU benchmark.
+pub const LEGACY_MAC_GL: bool = cfg!(all(target_os = "macos", target_arch = "x86_64", feature = "legacy-macos-320m"));
+
 /// A Performance/Interface Choice row's default when nothing is saved or set.
 fn choice_default(key: &str) -> Option<&'static str> {
     match key {
@@ -1705,6 +1708,18 @@ fn choice_default(key: &str) -> Option<&'static str> {
         "rotation_lock" => return Some("auto"),
         "virtual_mouse_sensitivity" | "virtual_mouse_scroll_speed" => return Some("1.0x"),
         _ => {}
+    }
+    if LEGACY_MAC_GL {
+        match key {
+            "quality" => return Some("automatic"),
+            "resolution" => return Some("50"),
+            "ssao" | "shadows" | "grass" | "bloom" => return Some("off"),
+            "detail" => return Some("low"),
+            "fps" => return Some("30"),
+            "present" => return Some("fifo"),
+            "idle" | "background" => return Some("pause"),
+            _ => {}
+        }
     }
     if cfg!(target_os = "ios") {
         return match key {
@@ -2223,7 +2238,7 @@ pub enum FpsLimit {
 /// (defaults to `FpsLimit::Display`, matching the screen's refresh rate).
 pub fn fps_limit_mode() -> FpsLimit {
     let Some(v) = env("RUSTUDIO_PERF_FPS").or_else(|| saved("fps")?.as_str().map(str::to_owned)) else {
-        return FpsLimit::Display;
+        return if LEGACY_MAC_GL { FpsLimit::Cap(30.0) } else { FpsLimit::Display };
     };
     parse_fps_limit(&v).unwrap_or(FpsLimit::Display)
 }

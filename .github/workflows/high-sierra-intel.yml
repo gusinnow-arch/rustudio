@@ -1,0 +1,33 @@
+name: Rustudio High Sierra Intel candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [high-sierra-port]
+    paths-ignore: ['.github/workflows/high-sierra-probe.yml', 'docs/**', '**.md']
+permissions:
+  contents: read
+jobs:
+  editor-candidate:
+    runs-on: macos-26-intel
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install same pinned rustc as upstream desktop CI
+        run: rustup toolchain install 1.101.0 --profile minimal --target x86_64-apple-darwin
+      - name: Compile, audit, run the packaged CLI and isolated Luau Play smoke
+        run: bash tools/macos-legacy/build.sh
+      - name: Keep build diagnostics even when fail-closed compatibility checks fail
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Rustudio-HighSierra-diagnostics
+          path: dist/high-sierra/report/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Rustudio-HighSierra-experimental-candidate-and-source
+          path: dist/high-sierra/packages/
+          if-no-files-found: error
+          compression-level: 0

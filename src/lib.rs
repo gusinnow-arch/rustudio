@@ -1558,6 +1558,28 @@ pub fn run() -> eframe::Result<()> {
     }
     let mut wgpu_options = offscreen::wgpu_options(bench_mode && !(bench_vsync && harness.run.bench.is_some()));
     studio_settings::apply_graphics_mode(&mut wgpu_options);
+    #[cfg(all(feature = "legacy-macos-gl", target_os = "macos", target_arch = "x86_64"))]
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        // This profile requires a real GLES-on-desktop-OpenGL implementation.
+        // Never silently swap a user's GPU requirement for Metal or a CPU renderer.
+        setup.instance_descriptor.backends = egui_wgpu::wgpu::Backends::GL;
+        setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
+            let ranked = rustudio_render::gpu_caps::rank_adapters(adapters, surface);
+            for adapter in ranked {
+                let info = adapter.get_info();
+                let name = info.name.to_ascii_lowercase();
+                let software = ["software", "swiftshader", "llvmpipe", "softpipe", "swrast"]
+                    .iter().any(|marker| name.contains(*marker));
+                if info.backend == egui_wgpu::wgpu::Backend::Gl
+                    && info.device_type != egui_wgpu::wgpu::DeviceType::Cpu
+                    && !software && !name.contains("metal")
+                    && name.contains("opengl") {
+                    return Ok(adapter);
+                }
+            }
+            Err("No hardware OpenGL adapter for the legacy window. An Intel-compatible EGL/CGL bridge and an OpenGL-capable display are required. No Metal or CPU fallback was used.".into())
+        }));
+    }
     // --headless / --no-render: no window at all (src/offscreen.rs).
     if headless {
         let px = [size[0].round() as u32, size[1].round() as u32];

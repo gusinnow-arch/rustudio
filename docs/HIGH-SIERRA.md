@@ -24,3 +24,11 @@ The legacy profile should use low graphics quality and 30 FPS (scheduling target
 5. Publish only verified artifacts with matching SHA-256 and corresponding source, retaining GPL obligations. Do not claim real hardware support until the actual-machine smoke test passes.
 
 Apple's [MacBook 2010 specs](https://support.apple.com/en-me/112581) identify the GeForce 320M and 256 MB shared VRAM; [Apple's OpenGL guide](https://developer.apple.com/library/archive/documentation/GraphicsImaging/Conceptual/OpenGL-MacProgGuide/opengl_general/opengl_gen_tasks.html) explains renderer-specific capability detection. The [wgpu project](https://github.com/gfx-rs/wgpu) documents its ANGLE requirement on macOS.
+
+The development branch contains a preliminary legacy profile and an isolated
+ANGLE/CGL lab recipe, but no validated 10.13-compatible EGL runtime is bundled.
+The candidate editor may refuse window launch until that bridge and the actual
+GPU meet its requirements. Keep this explicit: the first CI run is an ABI and
+headless engine gate, not delivery of a working OpenGL editor. The lab ANGLE
+revision is historical and unsuitable for untrusted places/production without
+security maintenance. See `tools/macos/legacy/angle-cgl-lab.md`.

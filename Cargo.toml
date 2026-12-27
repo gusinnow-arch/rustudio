@@ -19,6 +19,8 @@ default-run = "rustudio"
 default = ["desktop"]
 desktop = []
 web-editor = []
+# Opt-in legacy profile; never alters normal modern macOS or mobile builds.
+legacy-macos-gl = ["egui-wgpu/legacy-macos-angle", "rustudio-core/legacy-macos-320m"]
 
 [dependencies]
 log = "0.4"

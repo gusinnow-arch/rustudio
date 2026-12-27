@@ -6,6 +6,7 @@
 //! folder) gets `git pull` instructions instead. Dismissing the notice hides
 //! it for 12 hours. `RUSTUDIO_NO_UPDATE_CHECK=1` turns the check off;
 //! `RUSTUDIO_UPDATE_URL` points it at another release feed (for testing).
+//! The Intel High Sierra OpenGL port must be updated separately from upstream.
 
 use rustudio_engine::theme;
 use egui::{Align2, RichText};
@@ -21,6 +22,17 @@ const FEED: &str = "https://api.github.com/repos/rustudio-org/rustudio/releases/
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const ANDROID_FEED: &str = "https://web.rustudio.org/android/latest.json";
 const SNOOZE: Duration = Duration::from_secs(12 * 3600);
+
+// The upstream universal macOS package requires a newer OS/GPU. Until the
+// compatibility port has its own verified release feed, even a manual check
+// or a RUSTUDIO_UPDATE_URL override must not offer an upstream replacement.
+const LEGACY_UPDATES_DISABLED: bool = cfg!(all(
+    target_os = "macos",
+    target_arch = "x86_64",
+    feature = "legacy-macos-gl"
+));
+const LEGACY_UPDATE_MESSAGE: &str =
+    "This High Sierra / OpenGL build has no automatic update feed. Install only a release explicitly built for this legacy port.";
 
 #[derive(Clone)]
 pub struct Release {
@@ -41,6 +53,7 @@ pub struct Release {
 enum Stage {
     Checking { manual: bool },
     Current,
+    LegacyUpdatesDisabled,
     UpToDate(Instant),
     Available(Release),
     Downloading(Release),
@@ -139,7 +152,7 @@ impl Updater {
     pub fn start() -> Self {
         let stage = Arc::new(Mutex::new(Stage::Checking { manual: false }));
         // RUSTUDIO_NO_UPDATE_CHECK / RUSTUDIO_UI_SHOTS, or the rustudio option.
-        let off = cfg!(target_os = "ios") || !rustudio_core::rustudio_settings::update_check();
+        let off = LEGACY_UPDATES_DISABLED || cfg!(target_os = "ios") || !rustudio_core::rustudio_settings::update_check();
         if off {
             *stage.lock().unwrap() = Stage::Current;
         } else {
@@ -151,6 +164,11 @@ impl Updater {
     /// Manually checks for an update right now, clearing any active snooze and
     /// displaying checking / up-to-date / error feedback.
     pub fn check_now(&mut self) {
+        if LEGACY_UPDATES_DISABLED {
+            self.hidden = false;
+            *self.stage.lock().unwrap() = Stage::LegacyUpdatesDisabled;
+            return;
+        }
         if cfg!(target_os = "ios") {
             return;
         }
@@ -252,6 +270,10 @@ impl Updater {
                             ),
                             Stage::Failed(..) => ("Update failed".to_string(), "Nothing was changed.".to_string()),
                             Stage::CheckFailed(_) => ("Update check failed".to_string(), "Could not reach update server.".to_string()),
+                            Stage::LegacyUpdatesDisabled => (
+                                "Manual updates only".to_string(),
+                                "High Sierra compatibility build".to_string(),
+                            ),
                             Stage::Current => unreachable!(),
                         };
                         ui.horizontal(|ui| {
@@ -295,6 +317,10 @@ impl Updater {
                                         .size(12.0)
                                         .color(theme::text_dim()),
                                 );
+                            }
+                            Stage::LegacyUpdatesDisabled => {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(LEGACY_UPDATE_MESSAGE).size(12.0).color(theme::text()));
                             }
                             Stage::Failed(_, e) | Stage::CheckFailed(e) => {
                                 ui.add_space(4.0);
@@ -403,6 +429,10 @@ impl Updater {
     }
 
     fn install(&self, r: Release) {
+        if LEGACY_UPDATES_DISABLED {
+            *self.stage.lock().unwrap() = Stage::LegacyUpdatesDisabled;
+            return;
+        }
         *self.stage.lock().unwrap() = Stage::Downloading(r.clone());
         let s = self.stage.clone();
         let progress = self.progress.clone();
@@ -460,6 +490,10 @@ impl Updater {
 }
 
 fn spawn_check(stage: Arc<Mutex<Stage>>, manual: bool) {
+    if LEGACY_UPDATES_DISABLED {
+        *stage.lock().unwrap() = if manual { Stage::LegacyUpdatesDisabled } else { Stage::Current };
+        return;
+    }
     std::thread::Builder::new()
         .name("update check".into())
         .spawn(move || {
@@ -579,6 +613,9 @@ fn asset_suffix() -> Option<&'static str> {
 }
 
 fn check() -> Result<Option<Release>, String> {
+    if LEGACY_UPDATES_DISABLED {
+        return Err(LEGACY_UPDATE_MESSAGE.into());
+    }
     #[cfg(target_os = "android")]
     {
         return check_android();
@@ -762,6 +799,9 @@ fn remove_leftovers() {
 
 #[cfg(not(target_os = "android"))]
 fn install(r: &Release, progress: &Progress) -> Result<PathBuf, String> {
+    if LEGACY_UPDATES_DISABLED {
+        return Err(LEGACY_UPDATE_MESSAGE.into());
+    }
     let (name, url) = r.asset.clone().ok_or("no download for this platform")?;
     let root = install_root()?;
     let data = download(&url, progress)?;
@@ -885,6 +925,32 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "macos", target_arch = "x86_64", feature = "legacy-macos-gl"))]
+    #[test]
+    fn legacy_updater_never_checks_or_installs_upstream() {
+        let stage = Arc::new(Mutex::new(Stage::Checking { manual: false }));
+        spawn_check(stage.clone(), false);
+        assert!(matches!(*stage.lock().unwrap(), Stage::Current));
+        spawn_check(stage.clone(), true);
+        assert!(matches!(*stage.lock().unwrap(), Stage::LegacyUpdatesDisabled));
+        assert_eq!(check().err().as_deref(), Some(LEGACY_UPDATE_MESSAGE));
+        let release = Release {
+            version: "999.0.0".into(),
+            page: String::new(),
+            version_code: 0,
+            notes: None,
+            asset: None,
+            sha256: None,
+            sums: None,
+        };
+        let mut updater = Updater { stage, hidden: true, progress: Arc::default() };
+        updater.check_now();
+        assert!(!updater.hidden);
+        updater.install(release.clone());
+        assert!(matches!(*updater.stage.lock().unwrap(), Stage::LegacyUpdatesDisabled));
+        assert_eq!(install(&release, &updater.progress).err().as_deref(), Some(LEGACY_UPDATE_MESSAGE));
+    }
 
     #[test]
     fn versions_compare() {

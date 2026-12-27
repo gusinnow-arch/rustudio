@@ -650,6 +650,7 @@ impl GpuCaps {
                 return if mb == 0 { usize::MAX } else { (mb as usize).saturating_mul(1024 * 1024) };
             }
         }
+        if rustudio_core::rustudio_settings::LEGACY_MAC_GL { return 48 * 1024 * 1024; }
         #[cfg(target_os = "android")]
         {
             return android_vram_budgets_for(android_total_ram_bytes(), android_is_low_ram()).0;
@@ -673,6 +674,7 @@ impl GpuCaps {
     /// Starting maximum dimension for uploaded part textures before budget
     /// pressure steps it down further. Capable > 3 GiB GPUs upload full size.
     pub fn initial_texture_max_dim(&self) -> u32 {
+        if rustudio_core::rustudio_settings::LEGACY_MAC_GL { return 256; }
         #[cfg(target_os = "android")]
         {
             return if android_is_low_ram() { 256 } else { 512 };
@@ -831,6 +833,7 @@ pub fn gui_vram_budget() -> usize {
             return if mb == 0 { usize::MAX } else { (mb as usize).saturating_mul(1024 * 1024) };
         }
     }
+    if rustudio_core::rustudio_settings::LEGACY_MAC_GL { return 24 * 1024 * 1024; }
     #[cfg(target_os = "android")]
     {
         return android_vram_budgets_for(android_total_ram_bytes(), android_is_low_ram()).1;
@@ -862,6 +865,7 @@ pub fn gui_vram_budget() -> usize {
 
 /// Process-wide GPU memory budget (bytes) for `WorldGuiPass` mipmap copies.
 pub fn world_gui_mips_budget() -> usize {
+    if rustudio_core::rustudio_settings::LEGACY_MAC_GL { return 0; }
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         // Mobile shares CPU + GPU RAM; sample base textures directly instead of

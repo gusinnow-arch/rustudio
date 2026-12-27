@@ -261,6 +261,10 @@ fn saved_places(gpu: &str) -> Vec<(String, u8)> {
 ///   (<= 2.5 GB) and low-RAM Android (<= 4 GB / 32-bit).
 /// - Native desktop: L21.
 pub fn max_auto_level() -> u8 {
+    // Limit automatic quality only. Fixed/manual settings and simulation are unchanged.
+    if rustudio_core::rustudio_settings::LEGACY_MAC_GL {
+        return apply_thermal_cap(3, rustudio_core::thermal::pressure());
+    }
     let base = max_auto_level_for(
         cfg!(target_arch = "wasm32"),
         cfg!(any(target_os = "ios", target_os = "android")),

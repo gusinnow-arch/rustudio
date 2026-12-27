@@ -1878,6 +1878,11 @@ fn dark_appearance_name() -> &'static NSString {
 }
 
 pub fn appearance_to_theme(appearance: &NSAppearance) -> Theme {
+    // Rustudio High Sierra: this selector was added in macOS 10.14.
+    // 10.13 supports Aqua but not the system light/dark theme switch.
+    if !appearance.respondsToSelector(sel!(bestMatchFromAppearancesWithNames:)) {
+        return Theme::Light;
+    }
     let best_match = appearance.bestMatchFromAppearancesWithNames(&NSArray::from_id_slice(&[
         unsafe { NSAppearanceNameAqua.copy() },
         dark_appearance_name().copy(),
