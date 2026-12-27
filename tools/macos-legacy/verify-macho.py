@@ -47,14 +47,15 @@ def bound_symbols(stream):
             raise ValueError(f'unknown dyld bind opcode {byte:#x}')
 
 
-def verify(path, inventory=None):
+def verify(path, inventory=None, *, angle_lab=False):
     p = path.read_bytes()
     if len(p) < 32 or struct.unpack_from('<III', p)[:2] != (0xfeedfacf, 0x01000007):
         raise ValueError('not a thin little-endian x86_64 Mach-O')
     if (struct.unpack_from('<I', p, 8)[0] & 0x00ffffff) != 3:
         raise ValueError('CPU subtype is not generic x86_64 (x86_64h is too new)')
-    if struct.unpack_from('<I', p, 12)[0] != 2:
-        raise ValueError('not an executable')
+    expected_type = 6 if angle_lab and path.name in {'libEGL.dylib', 'libGLESv2.dylib'} else 2
+    if struct.unpack_from('<I', p, 12)[0] != expected_type:
+        raise ValueError('unexpected Mach-O file type')
     count, sz = struct.unpack_from('<II', p, 16)
     i = 32
     mins, tables, deps, bind_streams = [], [], [], []
@@ -65,6 +66,15 @@ def verify(path, inventory=None):
         minsize={0x24:16,0x32:24,2:24,0xc:24,0x80000018:24,0x8000001f:24,0x80000023:24,0x20:24}
         if length < minsize.get(cmd,8):
             raise ValueError('short load command')
+        if angle_lab and cmd == 0x8000001c:  # LC_RPATH
+            if length < 12:
+                raise ValueError('short rpath command')
+            offset = struct.unpack_from('<I',p,i+8)[0]
+            if offset < 12 or offset >= length or b'\0' not in p[i+offset:i+length]:
+                raise ValueError('invalid rpath')
+            rpath = p[i+offset:i+length].split(b'\0')[0].decode()
+            if rpath not in {'@loader_path','@executable_path'}:
+                raise ValueError('non-local ANGLE lab rpath: '+rpath)
         if cmd in (0x24,0x32):
             if cmd == 0x32 and struct.unpack_from('<I', p,i+8)[0] != 1:
                 raise ValueError('not macOS')
@@ -128,11 +138,12 @@ def verify(path, inventory=None):
     bad = sorted(set(bad))
     print(f'{path.name}: x86_64, macOS {".".join(map(str,mins[0]))}; dylibs={deps}; forbidden strong imports={bad}')
     if bad: raise ValueError('requires unavailable symbols: '+', '.join(bad))
-    if any(not x.startswith(('/usr/lib/','/System/Library/')) for x, weak in deps):
+    local = {f'{base}/{name}' for base in ('@rpath','@loader_path','@executable_path') for name in ('libEGL.dylib','libGLESv2.dylib') if angle_lab and (path.parent / name).is_file()}
+    if any(not x.startswith(('/usr/lib/','/System/Library/')) and x not in local for x, weak in deps):
         raise ValueError('unbundled non-system dylib dependency')
 
 if __name__=='__main__':
-    ap=argparse.ArgumentParser();ap.add_argument('files',nargs='+',type=pathlib.Path);ap.add_argument('--inventory',type=pathlib.Path);args=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('files',nargs='+',type=pathlib.Path);ap.add_argument('--inventory',type=pathlib.Path);ap.add_argument('--angle-lab',action='store_true');args=ap.parse_args()
     for path in args.files:
-        try: verify(path,args.inventory)
+        try: verify(path,args.inventory,angle_lab=args.angle_lab)
         except (ValueError,struct.error,OSError) as exc: sys.exit(f'{path}: {exc}')

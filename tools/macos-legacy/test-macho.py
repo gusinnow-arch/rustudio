@@ -63,5 +63,25 @@ class VerifyImports(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'chained fixups'):
             self.verify(fake_macho(b'_valid', chained=True))
 
+class AngleLabMachO(unittest.TestCase):
+    def test_only_opt_in_dylib(self):
+        blob=bytearray(fake_macho(b'_good'))
+        struct.pack_into('<I',blob,12,6)
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'libEGL.dylib'
+            p.write_bytes(blob)
+            with self.assertRaisesRegex(ValueError,'Mach-O file type'):
+                MOD.verify(p)
+            MOD.verify(p,angle_lab=True)
+
+    def test_exact_dylib_names_only(self):
+        blob=bytearray(fake_macho(b'_good'))
+        struct.pack_into('<I',blob,12,6)
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'imposter.dylib'
+            p.write_bytes(blob)
+            with self.assertRaisesRegex(ValueError,'Mach-O file type'):
+                MOD.verify(p,angle_lab=True)
+
 if __name__ == '__main__':
     unittest.main()
