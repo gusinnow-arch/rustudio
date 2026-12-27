@@ -20,6 +20,14 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Prepare isolated Python for the historical DEPS hooks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/angle-python"
+          "$RUNNER_TEMP/angle-python/bin/python3" -m pip install --disable-pip-version-check setuptools==80.9.0
+          "$RUNNER_TEMP/angle-python/bin/python3" -c 'import pkg_resources'
       - name: Record environment and verify audit tests
         run: |
           mkdir -p "$RUNNER_TEMP/angle-lab-report"
@@ -37,7 +45,8 @@ jobs:
           git -C "$source_root/depot_tools" fetch --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$DEPOT_REV"
           git -C "$source_root/depot_tools" checkout --detach FETCH_HEAD
           test "$(git -C "$source_root/depot_tools" rev-parse HEAD)" = "$DEPOT_REV"
-          export PATH="$source_root/depot_tools:$PATH"
+          export PATH="$RUNNER_TEMP/angle-python/bin:$source_root/depot_tools:$PATH"
+          python3 -c 'import pkg_resources'
           cd "$source_root/work"
           gclient config --name angle https://chromium.googlesource.com/angle/angle.git
           gclient sync --revision "angle@$ANGLE_REV" --no-history 2>&1 | tee "$report/sync.log"
@@ -53,7 +62,7 @@ jobs:
           set -o pipefail
           report="$RUNNER_TEMP/angle-lab-report"
           root="$RUNNER_TEMP/angle-lab-src"
-          export PATH="$root/depot_tools:$PATH"
+          export PATH="$RUNNER_TEMP/angle-python/bin:$root/depot_tools:$PATH"
           bash tools/macos/legacy/build-angle-lab.sh "$root/work/angle" 2>&1 | tee "$report/build.log"
           out="$root/work/angle/out/RustudioCGL1013"
           cp "$out/args.gn" "$report/"
