@@ -1,0 +1,74 @@
+name: Publish Rustudio Legacy experimental 0.11.4
+on:
+  push:
+    branches: [release/high-sierra-experimental-01]
+    paths: [.github/workflows/publish-high-sierra-experimental-01.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'gusinnow-arch/rustudio'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: gusinnow-arch/rustudio
+      TAG: v0.11.4-high-sierra-experimental.1
+      CANDIDATE_COMMIT: dc19c07d48914223e21f0a22c700c887c01e528c
+    steps:
+      - name: Fetch and verify exact CI artifacts; publish as prerelease only
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite"; exit 1
+          fi
+          mkdir packages candidate probe
+          gh api "repos/$GH_REPO/actions/artifacts/17997552832/zip" > candidate.zip
+          gh api "repos/$GH_REPO/actions/artifacts/17989243541/zip" > probe.zip
+          printf '%s  %s\n' \
+            9748fd1a8bea2865e212dd56e469e0f21b9b35e1af31c4bc5ccebb6c5e7fff16 candidate.zip \
+            f3af73c9734a1b61d9a93ca7458b6ff4dba9253fa9302e8e520ee65f6f9f9bcf probe.zip | sha256sum -c -
+          unzip -q candidate.zip -d candidate
+          unzip -q probe.zip -d probe
+          c=$(find candidate -type f -name rustudio-0.11.4-experimental-macos10.13-x86_64.zip)
+          s=$(find candidate -type f -name rustudio-0.11.4-experimental-macos10.13-x86_64-source.tar.gz)
+          p=$(find probe -type f -name Rustudio-GL-Probe-Intel.zip)
+          test -f "$c" && test -f "$s" && test -f "$p"
+          (cd "$(dirname "$c")" && sha256sum -c SHA256SUMS)
+          unzip -tq "$c"
+          unzip -tq "$p"
+          cp "$c" "$s" "$p" packages/
+          (cd packages && sha256sum *.zip *.tar.gz > SHA256SUMS && sha256sum -c SHA256SUMS)
+          cat > notes.md <<'EOF'
+          **Experimental / диагностическая версия. НЕ готовый работающий графический редактор.**
+
+          Rustudio 0.11.4, Intel x86_64, deployment target macOS High Sierra 10.13.
+          - [CI build and headless tests](https://github.com/gusinnow-arch/rustudio/actions/runs/52158063415): the bundled executable loaded an RBXLX place and ran Luau without graphics on a newer Intel macOS runner.
+          - GUI and physical GeForce 320M compatibility are **not verified**. No working ANGLE/EGL library is bundled; the GL-only renderer cannot initialize without a compatible bridge. This is not a Metal fallback or a finished port.
+          - First download Rustudio-GL-Probe-Intel.zip, extract it, and run Check-OpenGL.command on the target MacBook. Share the result. The probe tests the native hardware OpenGL context and GLSL 330 with pixel readback.
+          - The editor ZIP is for development/headless testing only. The source tar.gz contains the corresponding modified GPL-3.0 source and vendored Cargo dependencies. Check SHA256SUMS.
+          - No claim of measured 30 FPS or working 256 MB VRAM support.
+          EOF
+          gh release create "$TAG" --target "$CANDIDATE_COMMIT" --title "Rustudio Legacy 0.11.4 — High Sierra experimental" --draft --prerelease --latest=false --notes-file notes.md packages/*
+          gh release view "$TAG" --json isDraft,isPrerelease,assets,url > release-before.json
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.load(open('release-before.json'))
+          assert r['isDraft'] and r['isPrerelease']
+          actual={a['name']:a['size'] for a in r['assets']}
+          expected={p.name:p.stat().st_size for p in pathlib.Path('packages').iterdir()}
+          assert actual == expected, (actual,expected)
+          PY
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,assets,url > release-after.json
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.load(open('release-after.json'))
+          assert not r['isDraft'] and r['isPrerelease']
+          assert {a['name']:a['size'] for a in r['assets']} == {p.name:p.stat().st_size for p in pathlib.Path('packages').iterdir()}
+          print(r['url'])
+          for p in pathlib.Path('packages').iterdir(): print(p.name, p.stat().st_size)
+          PY
+          cat packages/SHA256SUMS
