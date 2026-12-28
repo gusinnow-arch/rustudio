@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Compile against the built ANGLE include/ tree and its libEGL/libGLESv2.
 // Tests the actual CGL-backed ES3 bridge; never accepts Metal or a software GPU.
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE 1
+#endif
+#endif
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <EGL/eglext_angle.h>
@@ -8,6 +13,23 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+static int sibling(const void *fn,const char *name){
+    char exe[PATH_MAX],actual[PATH_MAX],wanted[PATH_MAX],side[PATH_MAX];
+    uint32_t size=sizeof(exe);Dl_info info;
+    if(_NSGetExecutablePath(exe,&size)||!realpath(exe,wanted)||!dladdr(fn,&info)||!info.dli_fname||!realpath(info.dli_fname,actual))return 0;
+    char *slash=strrchr(wanted,'/');if(!slash)return 0;*slash=0;
+    int n=snprintf(side,sizeof(side),"%s/%s",wanted,name);
+    if(n<0||(size_t)n>=sizeof(side)||!realpath(side,wanted))return 0;
+    printf("%s: %s\n",name,!strcmp(actual,wanted)?"verified package sibling":"UNEXPECTED PATH");
+    return !strcmp(actual,wanted);
+}
+#endif
 static int token(const char *s, const char *name) {
     if (!s || !name || !*name) return 0;
     size_t n=strlen(name);
@@ -25,7 +47,46 @@ static GLuint shader(GLenum type,const char *src){
     GLuint s=glCreateShader(type);if(!s)return 0;glShaderSource(s,1,&src,NULL);glCompileShader(s);
     GLint ok=0; glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char msg[1024]={0};glGetShaderInfoLog(s,sizeof(msg),NULL,msg);fprintf(stderr,"Compile: %s\n",msg);glDeleteShader(s);return 0;}return s;
 }
+/* Advisory details only, AFTER the independent ES3 triangle passes.
+ * An allocation/FBO check is not a draw, resolve or conformance test. */
+static void report_msaa_format(GLenum format, const char *name, GLenum attachment){
+    GLint count=0, sizes[32]={0}, actual=-1, sample_count=-1;
+    GLenum query_error, allocation_error, fbo_error, status;
+    GLuint rb=0, fb=0;
+    glGetInternalformativ(GL_RENDERBUFFER,format,GL_NUM_SAMPLE_COUNTS,1,&count);
+    query_error=glGetError();
+    printf("Advisory GLES3 %s: GL_NUM_SAMPLE_COUNTS=%d",name,(int)count);
+    if(query_error==GL_NO_ERROR && count>0){
+        GLsizei n=count<32?count:32;
+        glGetInternalformativ(GL_RENDERBUFFER,format,GL_SAMPLES,n,sizes);
+        query_error=glGetError();
+        if(query_error==GL_NO_ERROR){
+            printf(" GL_SAMPLES=[");
+            for(GLsizei i=0;i<n;++i)printf("%s%d",i?",":"",(int)sizes[i]);
+            printf("%s]",count>32?",...":"");
+        }
+    }
+    glGenRenderbuffers(1,&rb);glBindRenderbuffer(GL_RENDERBUFFER,rb);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER,4,format,16,16);
+    allocation_error=glGetError();
+    if(allocation_error==GL_NO_ERROR){
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_INTERNAL_FORMAT,&actual);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_SAMPLES,&sample_count);
+    }
+    glGenFramebuffers(1,&fb);glBindFramebuffer(GL_FRAMEBUFFER,fb);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,attachment,GL_RENDERBUFFER,rb);
+    GLenum dst=attachment==GL_COLOR_ATTACHMENT0?GL_COLOR_ATTACHMENT0:GL_NONE;
+    glDrawBuffers(1,&dst);glReadBuffer(dst);
+    status=glCheckFramebufferStatus(GL_FRAMEBUFFER);fbo_error=glGetError();
+    printf(" queryErr=0x%x request4 allocationErr=0x%x format=0x%x samples=%d FBO=0x%x fboErr=0x%x\n",
+           query_error,allocation_error,(unsigned)actual,(int)sample_count,status,fbo_error);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glBindRenderbuffer(GL_RENDERBUFFER,0);
+    glDeleteFramebuffers(1,&fb);glDeleteRenderbuffers(1,&rb);
+}
 int main(void){
+#ifdef __APPLE__
+    if(!sibling((const void*)&eglInitialize,"libEGL.dylib")||!sibling((const void*)&glReadPixels,"libGLESv2.dylib"))return 2;
+#endif
     const char *ext=eglQueryString(EGL_NO_DISPLAY,EGL_EXTENSIONS);
     if(!token(ext,"EGL_ANGLE_platform_angle_opengl")||!token(ext,"EGL_ANGLE_platform_angle")){
         fputs("FAIL: this EGL implementation does not advertise ANGLE desktop OpenGL.\n",stderr);return 2;
@@ -53,7 +114,9 @@ int main(void){
     glUseProgram(prog);glViewport(0,0,32,32);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);glDrawArrays(GL_TRIANGLES,0,3);
     GLubyte centre[4]={0},corner[4]={0};glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,centre);glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,corner);
     const GLubyte green[4]={0,255,0,255},black[4]={0,0,0,255};
-    if(glGetError()==GL_NO_ERROR&&!memcmp(centre,green,4)&&!memcmp(corner,black,4)){puts("PASS: actual ANGLE desktop OpenGL ES3 triangle (not an editor launch).");rc=0;}
+    if(glGetError()==GL_NO_ERROR&&!memcmp(centre,green,4)&&!memcmp(corner,black,4)){puts("PASS: actual ANGLE desktop OpenGL ES3 triangle (not an editor launch).");rc=0;
+        report_msaa_format(GL_RGB5_A1,"RGB5_A1",GL_COLOR_ATTACHMENT0);
+        report_msaa_format(GL_STENCIL_INDEX8,"STENCIL_INDEX8",GL_STENCIL_ATTACHMENT);}
 end:
     if(rc)fprintf(stderr,"FAIL: ANGLE desktop GL ES3 context/draw did not pass; EGL error 0x%04x.\n",eglGetError());
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);if(ctx!=EGL_NO_CONTEXT)eglDestroyContext(d,ctx);if(p!=EGL_NO_SURFACE)eglDestroySurface(d,p);eglTerminate(d);return rc;

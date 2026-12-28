@@ -85,11 +85,13 @@ jobs:
           out="$root/work/angle/out/RustudioCGL1013"
           cp "$out/args.gn" "$report/"
           for name in libEGL.dylib libGLESv2.dylib check-angle-cgl check-angle-window; do
-            python3 tools/macos-legacy/verify-macho.py --angle-lab --inventory "$report/$name.imports.txt" "$out/$name"
             otool -l "$out/$name" > "$report/$name.load-commands.txt"
+            codesign --force --sign - "$out/$name"
+            codesign --verify --strict "$out/$name"
+            python3 tools/macos-legacy/verify-macho.py --angle-lab --inventory "$report/$name.imports.txt" "$out/$name"
           done
-          cd "$out"
-          ./check-angle-cgl 2>&1 | tee "$report/es3-host-test.log"
+          empty=$(mktemp -d "$RUNNER_TEMP/angle-empty.XXXXXX")
+          (cd "$empty" && env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin "$out/check-angle-cgl") 2>&1 | tee "$report/es3-host-test.log"
       - name: Package structurally audited offline hardware diagnostic after pbuffer pass
         run: |
           set -euo pipefail
@@ -99,8 +101,8 @@ jobs:
           dist="$RUNNER_TEMP/angle-hardware-diagnostic"
           pkg="$dist/Rustudio ANGLE Test"
           mkdir -p "$pkg/notices" "$pkg/source"
+          cp "$out"/{libEGL.dylib,libGLESv2.dylib,check-angle-cgl,check-angle-window} "$pkg/"
           for name in libEGL.dylib libGLESv2.dylib check-angle-cgl check-angle-window; do
-            cp "$out/$name" "$pkg/"
             codesign --force --sign - "$pkg/$name"
             codesign --verify --strict "$pkg/$name"
             python3 tools/macos-legacy/verify-macho.py --angle-lab --inventory "$pkg/$name.imports.txt" "$pkg/$name"
@@ -143,21 +145,25 @@ jobs:
           EOF
           cat > "$pkg/Check-ANGLE.command" <<'CMD'
           #!/bin/bash
-          cd "$(dirname "$0")" || exit 1
+          pkg=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+          case "${1:-}" in ""|--pbuffer-only) ;; *) echo "Unexpected argument"; exit 2 ;; esac
           export LC_ALL=C
           echo "Offline historical ANGLE hardware diagnostic only"
           /usr/bin/sw_vers -productVersion
           /usr/sbin/sysctl -n machdep.cpu.brand_string
-          ./check-angle-cgl
+          "$pkg/check-angle-cgl"
           rc=$?
           printf 'Pbuffer exit: %s\n' "$rc"
           if [[ $rc != 0 ]]; then exit "$rc"; fi
-          ./check-angle-window
+          if [[ "${1:-}" == --pbuffer-only ]]; then echo "Window test explicitly skipped (CI)"; exit 0; fi
+          "$pkg/check-angle-window"
           rc=$?
           printf 'Window exit: %s\n' "$rc"
           exit "$rc"
           CMD
           chmod 755 "$pkg/Check-ANGLE.command"
+          empty=$(mktemp -d "$RUNNER_TEMP/angle-packaged.XXXXXX")
+          (cd "$empty" && env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin "$pkg/Check-ANGLE.command" --pbuffer-only)
           (cd "$dist" && ditto -c -k --keepParent 'Rustudio ANGLE Test' Rustudio-ANGLE-Offline-Probe-Intel.zip)
           unzip -tq "$dist/Rustudio-ANGLE-Offline-Probe-Intel.zip"
           (cd "$dist" && shasum -a 256 Rustudio-ANGLE-Offline-Probe-Intel.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
