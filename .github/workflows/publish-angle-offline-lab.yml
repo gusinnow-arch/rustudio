@@ -1,0 +1,66 @@
+name: Publish verified ANGLE offline diagnostic only
+on:
+  push:
+    branches: [release/high-sierra-experimental-01]
+    paths: [.github/workflows/publish-angle-offline-lab.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'gusinnow-arch/rustudio'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: gusinnow-arch/rustudio
+      TAG: v0.11.4-high-sierra-angle-lab.1
+      TARGET: 06cda099225a435e61eb61ea62c88e22a2d0fe98
+    steps:
+      - name: Verify exact completed diagnostic and publish separate prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing overwrite"
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/actions/runs/52313635743" > run.json
+          python3 -c 'import json; r=json.load(open("run.json")); assert r["conclusion"]=="success" and r["head_sha"]=="06cda099225a435e61eb61ea62c88e22a2d0fe98"'
+          gh api "repos/$GH_REPO/actions/artifacts/18059218747/zip" > outer.zip
+          echo "39ea9787e0b73e9922933a993bdcaa08e85dc54e1b2c30cb86e1b51e0854669c  outer.zip" | sha256sum -c -
+          mkdir extracted
+          unzip -q outer.zip -d extracted
+          (cd extracted && sha256sum -c SHA256SUMS && unzip -tq Rustudio-ANGLE-Offline-Probe-Intel.zip)
+          echo "4d20faf3ac6f8080c1fdcdad358ed9031f0bcc8efdb1bc85df2435371d9ed9b1  extracted/Rustudio-ANGLE-Offline-Probe-Intel.zip" | sha256sum -c -
+          test "$(stat -c %s extracted/Rustudio-ANGLE-Offline-Probe-Intel.zip)" = 2792747
+          cp extracted/SHA256SUMS extracted/Rustudio-ANGLE-Offline-Probe-Intel.zip.sha256
+          cat > notes.md <<'EOF'
+          **Offline hardware diagnostic only — NOT a Rustudio editor build.**
+
+          Historical, unsupported ANGLE 2023 compatibility research, pinned at b48983ab8c74d2fcd9ef17c80727affb9e690c53.
+          Target: Intel macOS High Sierra 10.13, GeForce 320M. CI verified binary structure and OpenGL ES3 triangle/readback on a newer host using a software renderer; physical GPU and window are not verified.
+
+          Extract Rustudio-ANGLE-Offline-Probe-Intel.zip, disconnect Wi-Fi as a precaution, and run Check-ANGLE.command. No sudo, account, installation, or network needed. The default probe rejects software and Metal. Check renderer and both exit codes. Do not use this package with untrusted projects or as production graphics libraries. The archive includes diagnostics, source pins, and license notices.
+
+          Separate prerelease; does not replace the Rustudio experimental editor package.
+          EOF
+          gh release create "$TAG" extracted/Rustudio-ANGLE-Offline-Probe-Intel.zip extracted/Rustudio-ANGLE-Offline-Probe-Intel.zip.sha256 --target "$TARGET" --title "Rustudio High Sierra — offline ANGLE diagnostic 1" --notes-file notes.md --draft --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,assets,targetCommitish > draft.json
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.load(open('draft.json'))
+          assert r['isDraft'] and r['isPrerelease']
+          assert r['targetCommitish']=='06cda099225a435e61eb61ea62c88e22a2d0fe98'
+          actual={x['name']:x['size'] for x in r['assets']}
+          assert actual=={n:(pathlib.Path('extracted')/n).stat().st_size for n in ('Rustudio-ANGLE-Offline-Probe-Intel.zip','Rustudio-ANGLE-Offline-Probe-Intel.zip.sha256')}
+          PY
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,assets,url > after.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('after.json')); d=json.load(open('draft.json'))
+          assert not r['isDraft'] and r['isPrerelease']
+          assert {x['name']:x['size'] for x in r['assets']}=={x['name']:x['size'] for x in d['assets']}
+          print(r['url'])
+          PY
