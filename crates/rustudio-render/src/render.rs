@@ -9000,6 +9000,12 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut shadow_side = SHADOW_SIZE.min(caps.limits.max_texture_dimension_2d.max(1));
+        // High Sierra / GeForce 320M shares 256 MiB with every render target.
+        // SunShadows sizes its cascade atlas to the depth side, so this also
+        // shrinks the RGBA16F atlas, even at startup before shadows are drawn.
+        if rustudio_core::rustudio_settings::LEGACY_MAC_GL {
+            shadow_side = shadow_side.min(512);
+        }
         #[cfg(target_arch = "wasm32")]
         {
             shadow_side = shadow_side.min(if rustudio_core::rustudio_settings::mobile_ui() { 512 } else { 1024 });
