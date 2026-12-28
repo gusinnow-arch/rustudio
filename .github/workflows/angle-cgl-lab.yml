@@ -91,7 +91,16 @@ jobs:
             python3 tools/macos-legacy/verify-macho.py --angle-lab --inventory "$report/$name.imports.txt" "$out/$name"
           done
           empty=$(mktemp -d "$RUNNER_TEMP/angle-empty.XXXXXX")
-          (cd "$empty" && env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin "$out/check-angle-cgl") 2>&1 | tee "$report/es3-host-test.log"
+          (cd "$empty" && env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin "$out/check-angle-cgl" --ci-host-software) 2>&1 | tee "$report/es3-host-test.log"
+          if grep -Fqi 'Apple Software Renderer' "$report/es3-host-test.log"; then
+            # Prove the normal physical gate still rejects this exact CI renderer.
+            set +e
+            (cd "$empty" && env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin "$out/check-angle-cgl") > "$report/es3-default-rejection.log" 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 3
+            grep -Fq 'renderer is not an allowed desktop OpenGL backend for this mode' "$report/es3-default-rejection.log"
+          fi
       - name: Package structurally audited offline hardware diagnostic after pbuffer pass
         run: |
           set -euo pipefail
@@ -138,7 +147,8 @@ jobs:
           Use offline on a machine you control, only these built-in tiny test scenes.
           These historical graphics libraries are not maintained and must not be used
           for untrusted places/shaders, online browsing, or production.
-          Host pbuffer draw/readback passed; AppKit CALayer probe is compiled/audited
+          Host pbuffer draw/readback passed in CI functional mode (software OpenGL allowed);
+          this is not physical GPU validation. AppKit CALayer probe is compiled/audited
           but not exercised on the target hardware. No claim of FPS or GUI support.
           Run Check-ANGLE.command and report the full terminal output.
           No administrator permission, no installation and no global library changes.
@@ -146,16 +156,23 @@ jobs:
           cat > "$pkg/Check-ANGLE.command" <<'CMD'
           #!/bin/bash
           pkg=$(cd "$(dirname "$0")" && pwd -P) || exit 1
-          case "${1:-}" in ""|--pbuffer-only) ;; *) echo "Unexpected argument"; exit 2 ;; esac
+          if [[ $# -gt 1 ]]; then echo "Unexpected arguments"; exit 2; fi
+          case "${1:-}" in ""|--pbuffer-only|--ci-host-software) ;; *) echo "Unexpected argument"; exit 2 ;; esac
           export LC_ALL=C
           echo "Offline historical ANGLE hardware diagnostic only"
           /usr/bin/sw_vers -productVersion
           /usr/sbin/sysctl -n machdep.cpu.brand_string
-          "$pkg/check-angle-cgl"
-          rc=$?
+          if [[ "${1:-}" == --ci-host-software ]]; then
+            echo "CI host functional test only; software OpenGL allowed, window skipped."
+            "$pkg/check-angle-cgl" --ci-host-software
+            rc=$?
+          else
+            "$pkg/check-angle-cgl"
+            rc=$?
+          fi
           printf 'Pbuffer exit: %s\n' "$rc"
           if [[ $rc != 0 ]]; then exit "$rc"; fi
-          if [[ "${1:-}" == --pbuffer-only ]]; then echo "Window test explicitly skipped (CI)"; exit 0; fi
+          if [[ "${1:-}" == --pbuffer-only || "${1:-}" == --ci-host-software ]]; then echo "Window test explicitly skipped"; exit 0; fi
           "$pkg/check-angle-window"
           rc=$?
           printf 'Window exit: %s\n' "$rc"
@@ -163,7 +180,7 @@ jobs:
           CMD
           chmod 755 "$pkg/Check-ANGLE.command"
           empty=$(mktemp -d "$RUNNER_TEMP/angle-packaged.XXXXXX")
-          (cd "$empty" && env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin "$pkg/Check-ANGLE.command" --pbuffer-only)
+          (cd "$empty" && env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin "$pkg/Check-ANGLE.command" --ci-host-software)
           (cd "$dist" && ditto -c -k --keepParent 'Rustudio ANGLE Test' Rustudio-ANGLE-Offline-Probe-Intel.zip)
           unzip -tq "$dist/Rustudio-ANGLE-Offline-Probe-Intel.zip"
           (cd "$dist" && shasum -a 256 Rustudio-ANGLE-Offline-Probe-Intel.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)

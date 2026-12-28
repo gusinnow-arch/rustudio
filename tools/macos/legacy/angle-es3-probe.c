@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Compile against the built ANGLE include/ tree and its libEGL/libGLESv2.
-// Tests the actual CGL-backed ES3 bridge; never accepts Metal or a software GPU.
+// Physical test rejects software; explicit CI host mode allows only Apple's software OpenGL.
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE 1
@@ -83,7 +83,9 @@ static void report_msaa_format(GLenum format, const char *name, GLenum attachmen
     glBindFramebuffer(GL_FRAMEBUFFER,0);glBindRenderbuffer(GL_RENDERBUFFER,0);
     glDeleteFramebuffers(1,&fb);glDeleteRenderbuffers(1,&rb);
 }
-int main(void){
+int main(int argc,char **argv){
+    const int ci_host=argc==2&&!strcmp(argv[1],"--ci-host-software");
+    if(argc!=1&&!ci_host){fputs("Usage: check-angle-cgl [--ci-host-software]\n",stderr);return 2;}
 #ifdef __APPLE__
     if(!sibling((const void*)&eglInitialize,"libEGL.dylib")||!sibling((const void*)&glReadPixels,"libGLESv2.dylib"))return 2;
 #endif
@@ -105,7 +107,12 @@ int main(void){
     if(p==EGL_NO_SURFACE||ctx==EGL_NO_CONTEXT||!eglMakeCurrent(d,p,p,ctx))goto end;
     const char *r=(const char*)glGetString(GL_RENDERER);GLint es=0;glGetIntegerv(GL_MAJOR_VERSION,&es);
     printf("EGL: %d.%d (%s); renderer: %s; GLES: %s\n",major,minor,eglQueryString(d,EGL_VENDOR),r?r:"unknown",glGetString(GL_VERSION));
-    if(es<3||!contains(r,"angle")||!contains(r,"opengl")||contains(r,"metal")||contains(r,"software")||contains(r,"swiftshader")||contains(r,"llvmpipe")||contains(r,"softpipe")||contains(r,"swrast"))goto end;
+    const int software=contains(r,"software");
+    const int apple_software=software&&contains(r,"apple software renderer");
+    if(es<3||!contains(r,"angle")||!contains(r,"opengl")||contains(r,"metal")||contains(r,"swiftshader")||contains(r,"llvmpipe")||contains(r,"softpipe")||contains(r,"swrast")||(software&&!(ci_host&&apple_software))){
+        fputs("FAIL: renderer is not an allowed desktop OpenGL backend for this mode.\n",stderr);goto end;
+    }
+    if(ci_host)puts("CI HOST FUNCTIONAL TEST ONLY; not physical GPU validation.");
     GLuint vs=shader(GL_VERTEX_SHADER,"#version 300 es\nconst vec2 v[3]=vec2[](vec2(-.8,-.8),vec2(.8,-.8),vec2(0.,.8));void main(){gl_Position=vec4(v[gl_VertexID],0.,1.);}");
     GLuint fs=shader(GL_FRAGMENT_SHADER,"#version 300 es\nprecision mediump float;out vec4 c;void main(){c=vec4(0.,1.,0.,1.);}");
     if(!vs||!fs)goto end;
@@ -114,7 +121,7 @@ int main(void){
     glUseProgram(prog);glViewport(0,0,32,32);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);glDrawArrays(GL_TRIANGLES,0,3);
     GLubyte centre[4]={0},corner[4]={0};glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,centre);glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,corner);
     const GLubyte green[4]={0,255,0,255},black[4]={0,0,0,255};
-    if(glGetError()==GL_NO_ERROR&&!memcmp(centre,green,4)&&!memcmp(corner,black,4)){puts("PASS: actual ANGLE desktop OpenGL ES3 triangle (not an editor launch).");rc=0;
+    if(glGetError()==GL_NO_ERROR&&!memcmp(centre,green,4)&&!memcmp(corner,black,4)){puts(ci_host?"PASS: CI host ANGLE desktop OpenGL ES3 triangle/readback only (not GPU validation).":"PASS: physical ANGLE desktop OpenGL ES3 triangle (not an editor launch).");rc=0;
         report_msaa_format(GL_RGB5_A1,"RGB5_A1",GL_COLOR_ATTACHMENT0);
         report_msaa_format(GL_STENCIL_INDEX8,"STENCIL_INDEX8",GL_STENCIL_ATTACHMENT);}
 end:
