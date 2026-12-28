@@ -1,0 +1,53 @@
+name: Rustudio expanded native CGL diagnostics
+on:
+  push:
+    branches: [lab/320m-cgl-caps]
+permissions:
+  contents: read
+jobs:
+  caps:
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Compile and audit native diagnostic for High Sierra
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          export MACOSX_DEPLOYMENT_TARGET=10.13
+          mkdir -p 'dist/Rustudio GL Caps'
+          cd "$GITHUB_WORKSPACE"
+          pkg='dist/Rustudio GL Caps'
+          xcrun clang -std=c99 -O2 -arch x86_64 -march=x86-64 -mmacosx-version-min=10.13 \
+            tools/macos/legacy/cgl-caps.c -framework OpenGL -o "$pkg/check-cgl-caps"
+          python3 tools/macos-legacy/verify-macho.py --inventory "$pkg/imports.tsv" "$pkg/check-cgl-caps"
+          codesign --force --sign - "$pkg/check-cgl-caps"
+          codesign --verify --strict "$pkg/check-cgl-caps"
+          cp tools/macos/legacy/cgl-caps.c LICENSE "$pkg/"
+          cat > "$pkg/Check-OpenGL-Caps.command" <<'CMD'
+          #!/bin/bash
+          cd "$(dirname "$0")" || exit 1
+          export LC_ALL=C
+          /usr/bin/sw_vers -productVersion
+          /usr/sbin/sysctl -n machdep.cpu.brand_string
+          ./check-cgl-caps
+          rc=$?
+          printf 'Probe exit: %s\n' "$rc"
+          exit "$rc"
+          CMD
+          chmod 755 "$pkg/Check-OpenGL-Caps.command"
+          printf '%s\n' 'Hardware diagnostic only. No account, sudo or network.' 'Run Check-OpenGL-Caps.command on your MacBook, report complete output.' 'Native format results do not prove ANGLE ES3 or Rustudio GUI support.' > "$pkg/README.txt"
+          (cd dist && ditto -c -k --keepParent 'Rustudio GL Caps' Rustudio-GL-Caps-Intel.zip)
+          unzip -tq dist/Rustudio-GL-Caps-Intel.zip
+          (cd dist && shasum -a 256 Rustudio-GL-Caps-Intel.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Rustudio-GL-Caps-Intel
+          path: |
+            dist/Rustudio-GL-Caps-Intel.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
