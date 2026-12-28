@@ -1,0 +1,49 @@
+name: Add verified High Sierra native capability probe
+on:
+  push:
+    branches: [release/high-sierra-experimental-01]
+    paths: [.github/workflows/publish-high-sierra-caps.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'gusinnow-arch/rustudio'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: gusinnow-arch/rustudio
+      TAG: v0.11.4-high-sierra-experimental.1
+    steps:
+      - name: Verify native probe then append diagnostic ZIP without replacement
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,isPrerelease,assets > before.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('before.json'))
+          assert not r['isDraft'] and r['isPrerelease']
+          assert 'Rustudio-GL-Caps-Intel.zip' not in [a['name'] for a in r['assets']]
+          PY
+          gh api "repos/$GH_REPO/actions/artifacts/18032138866/zip" > caps.zip
+          echo "e752a9a5daf086d55b2054119e1a53ca31b38e3ee9478f70822af73cf396a6f7  caps.zip" | sha256sum -c -
+          mkdir extracted
+          unzip -q caps.zip -d extracted
+          (cd extracted && sha256sum -c SHA256SUMS && unzip -tq Rustudio-GL-Caps-Intel.zip)
+          cp extracted/SHA256SUMS extracted/Rustudio-GL-Caps-Intel.sha256
+          gh release upload "$TAG" extracted/Rustudio-GL-Caps-Intel.zip extracted/Rustudio-GL-Caps-Intel.sha256
+          gh release view "$TAG" --json isDraft,isPrerelease,assets,url > after.json
+          python3 - <<'PY'
+          import json, pathlib
+          a=json.load(open('after.json')); b=json.load(open('before.json'))
+          assert not a['isDraft'] and a['isPrerelease']
+          old={x['name']:x['size'] for x in b['assets']}
+          actual={x['name']:x['size'] for x in a['assets']}
+          assert all(actual[k]==v for k,v in old.items())
+          for n in ('Rustudio-GL-Caps-Intel.zip','Rustudio-GL-Caps-Intel.sha256'):
+              assert actual[n]==(pathlib.Path('extracted')/n).stat().st_size
+          print(a['url'])
+          PY
+          cat extracted/SHA256SUMS
