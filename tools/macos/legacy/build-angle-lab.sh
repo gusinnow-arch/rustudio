@@ -22,7 +22,9 @@ done
 [[ "$cxx" != *'/usr/include/c++/v1'* ]] || { echo "Unexpected SDK libc++ header path" >&2; exit 2; }
 echo "PASS: pinned Clang uses the DEPS-pinned C++ headers with deployment target 10.13"
 third_party/ninja/ninja -C "$out" libEGL libGLESv2
-for f in "$out"/lib{EGL,GLESv2}.dylib; do test -f "$f"; lipo -verify_arch x86_64 "$f"; otool -L "$f"; done
+for f in "$out"/lib{EGL,GLESv2}.dylib; do test -f "$f"; lipo "$f" -verify_arch x86_64; otool -L "$f"; done
 # Locate local libraries next to the executable; no global installation or sudo.
 xcrun clang -arch x86_64 -mmacosx-version-min=10.13 -std=c99 -O2 -Wall -Wextra -Iinclude "$here/angle-es3-probe.c" -L"$out" -Wl,-rpath,@loader_path -lEGL -lGLESv2 -o "$out/check-angle-cgl"
+# Compile a real AppKit CALayer window diagnostic in addition to the pbuffer.
+xcrun clang -arch x86_64 -mmacosx-version-min=10.13 -std=gnu11 -O2 -Wall -Wextra -Iinclude "$here/angle-window-probe.m" -L"$out" -Wl,-rpath,@loader_path -lEGL -lGLESv2 -framework Cocoa -framework QuartzCore -o "$out/check-angle-window"
 echo "Laboratory build: copy both dylibs and check-angle-cgl together to the target Mac; run ./check-angle-cgl. Do not treat linking or testing on a newer Mac as proof for the 320M."

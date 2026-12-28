@@ -84,12 +84,93 @@ jobs:
           bash tools/macos/legacy/build-angle-lab.sh "$root/work/angle" 2>&1 | tee "$report/build.log"
           out="$root/work/angle/out/RustudioCGL1013"
           cp "$out/args.gn" "$report/"
-          for name in libEGL.dylib libGLESv2.dylib check-angle-cgl; do
+          for name in libEGL.dylib libGLESv2.dylib check-angle-cgl check-angle-window; do
             python3 tools/macos-legacy/verify-macho.py --angle-lab --inventory "$report/$name.imports.txt" "$out/$name"
             otool -l "$out/$name" > "$report/$name.load-commands.txt"
           done
           cd "$out"
           ./check-angle-cgl 2>&1 | tee "$report/es3-host-test.log"
+      - name: Package structurally audited offline hardware diagnostic after pbuffer pass
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/angle-lab-report"
+          src="$RUNNER_TEMP/angle-lab-src/work/angle"
+          out="$src/out/RustudioCGL1013"
+          dist="$RUNNER_TEMP/angle-hardware-diagnostic"
+          pkg="$dist/Rustudio ANGLE Test"
+          mkdir -p "$pkg/notices" "$pkg/source"
+          for name in libEGL.dylib libGLESv2.dylib check-angle-cgl check-angle-window; do
+            cp "$out/$name" "$pkg/"
+            codesign --force --sign - "$pkg/$name"
+            codesign --verify --strict "$pkg/$name"
+            python3 tools/macos-legacy/verify-macho.py --angle-lab --inventory "$pkg/$name.imports.txt" "$pkg/$name"
+          done
+          cp tools/macos/legacy/{angle-es3-probe.c,angle-window-probe.m,build-angle-lab.sh} "$pkg/source/"
+          cp LICENSE "$pkg/source/Rustudio-LICENSE"
+          cp "$report"/{DEPS,dependency-revisions.txt,depot-commit.txt,args.gn,es3-host-test.log,host.txt,mac-hook-interpreter.patch} "$pkg/source/"
+          git rev-parse HEAD > "$pkg/source/lab-commit.txt"
+          # Preserve upstream and dependency license notices, without following
+          # symlinks or including unrelated credentials or build output.
+          python3 - "$src" "$pkg/notices" <<'PY'
+          import os, sys, shutil
+          from pathlib import Path
+          src=Path(sys.argv[1]); dest=Path(sys.argv[2])
+          for root, dirs, files in os.walk(src, followlinks=False):
+              dirs[:]=[d for d in dirs if d not in ('.git','out') and not (Path(root)/d).is_symlink()]
+              for name in files:
+                  if not name.upper().startswith(('LICENSE','COPYING','NOTICE','COPYRIGHT')):
+                      continue
+                  p=Path(root)/name
+                  if not p.is_file() or p.is_symlink(): continue
+                  q=dest/p.relative_to(src)
+                  q.parent.mkdir(parents=True,exist_ok=True)
+                  shutil.copyfile(p,q)
+          assert (dest/'LICENSE').is_file(), 'missing upstream license'
+          PY
+          cat > "$pkg/README.txt" <<'EOF'
+          HISTORICAL ANGLE LAB DIAGNOSTIC ONLY, not a release or working Rustudio editor.
+          ANGLE revision b48983ab8c74d2fcd9ef17c80727affb9e690c53
+          https://chromium.googlesource.com/angle/angle/+/b48983ab8c74d2fcd9ef17c80727affb9e690c53
+          Chromium build revision e2f84698b415cc56ee0d4a147bf3edced86e73e1.
+          Full pinned dependency revisions and license notices are included.
+          Use offline on a machine you control, only these built-in tiny test scenes.
+          These historical graphics libraries are not maintained and must not be used
+          for untrusted places/shaders, online browsing, or production.
+          Host pbuffer draw/readback passed; AppKit CALayer probe is compiled/audited
+          but not exercised on the target hardware. No claim of FPS or GUI support.
+          Run Check-ANGLE.command and report the full terminal output.
+          No administrator permission, no installation and no global library changes.
+          EOF
+          cat > "$pkg/Check-ANGLE.command" <<'CMD'
+          #!/bin/bash
+          cd "$(dirname "$0")" || exit 1
+          export LC_ALL=C
+          echo "Offline historical ANGLE hardware diagnostic only"
+          /usr/bin/sw_vers -productVersion
+          /usr/sbin/sysctl -n machdep.cpu.brand_string
+          ./check-angle-cgl
+          rc=$?
+          printf 'Pbuffer exit: %s\n' "$rc"
+          if [[ $rc != 0 ]]; then exit "$rc"; fi
+          ./check-angle-window
+          rc=$?
+          printf 'Window exit: %s\n' "$rc"
+          exit "$rc"
+          CMD
+          chmod 755 "$pkg/Check-ANGLE.command"
+          (cd "$dist" && ditto -c -k --keepParent 'Rustudio ANGLE Test' Rustudio-ANGLE-Offline-Probe-Intel.zip)
+          unzip -tq "$dist/Rustudio-ANGLE-Offline-Probe-Intel.zip"
+          (cd "$dist" && shasum -a 256 Rustudio-ANGLE-Offline-Probe-Intel.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+      - name: Upload offline lab diagnostic only (not a release)
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Rustudio-ANGLE-Offline-Probe-Intel-NOT-a-release
+          path: |
+            ${{ runner.temp }}/angle-hardware-diagnostic/Rustudio-ANGLE-Offline-Probe-Intel.zip
+            ${{ runner.temp }}/angle-hardware-diagnostic/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload diagnostics only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
