@@ -47,15 +47,25 @@ xcodebuild -version >> "$report/toolchain.txt"; xcrun --show-sdk-version >> "$re
 printf '%s\n' "source=$sha" "target=$target" "deployment=$MACOSX_DEPLOYMENT_TARGET" "flags=$CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS" >> "$report/toolchain.txt"
 python3 tools/macos-legacy/test-macho.py
 python3 tools/macos/high-sierra/prepare-abi.py
+# Fetch the exact locked wgpu-hal crate once, verify the original archive,
+# run source regression, then apply the native CGL overlay before Cargo.
+wgpu_crate="$work/wgpu-hal-30.0.1.crate"
+curl --fail --location --silent --show-error --retry 2 \
+  https://static.crates.io/crates/wgpu-hal/wgpu-hal-30.0.1.crate -o "$wgpu_crate"
+python3 tools/macos/high-sierra/test-native-cgl-overlay.py "$wgpu_crate" | tee "$report/native-cgl-overlay.txt"
+python3 tools/macos/high-sierra/prepare-native-cgl.py --crate "$wgpu_crate" | tee -a "$report/native-cgl-overlay.txt"
+python3 tools/macos/high-sierra/test-shadow-budget.py 2>&1 | tee "$report/shadow-budget.txt"
 cargo "+$toolchain" metadata --locked --features legacy-macos-gl --format-version 1 > "$report/cargo-metadata.json"
 cargo "+$toolchain" build --release --locked --target "$target" -p rustudio --bin rustudio --features legacy-macos-gl 2>&1 | tee "$report/build.log"
 bin="$CARGO_TARGET_DIR/$target/release/rustudio"
 otool -l "$bin" > "$report/load-commands.txt"
 otool -L "$bin" > "$report/dylibs.txt"
+grep -Fq '/System/Library/Frameworks/OpenGL.framework/' "$report/dylibs.txt" || die 'native OpenGL framework missing'
+if grep -Ei 'lib(EGL|GLESv2)\.dylib' "$report/dylibs.txt"; then die 'unexpected EGL/GLES dylib dependency'; fi
 nm -m -u "$bin" > "$report/undefined-symbols.txt"
 python3 tools/macos-legacy/verify-macho.py --inventory "$report/imports.tsv" "$bin" | tee "$report/macho.txt"
 
-app="$work/stage/Rustudio Legacy.app"
+app="$work/stage/Rustudio Native CGL Experimental.app"
 mac="$app/Contents/MacOS"; res="$app/Contents/Resources"
 mkdir -p "$mac" "$res"
 install -m 755 "$bin" "$mac/rustudio"
@@ -64,6 +74,9 @@ cp -R plugins "$res/plugins"
 cp -R tools/macos-legacy/licenses "$res/port-notices"
 cp tools/macos/high-sierra/runtime/LICENSE-LLVM.txt "$res/port-notices/"
 cp vendor/cpal-high-sierra/LICENSE "$res/port-notices/CPAL-LICENSE.txt"
+cp vendor/wgpu-hal-native-cgl/LICENSE.MIT "$res/port-notices/WGPU-HAL-LICENSE-MIT.txt"
+cp vendor/wgpu-hal-native-cgl/LICENSE.APACHE "$res/port-notices/WGPU-HAL-LICENSE-APACHE.txt"
+cp tools/macos/high-sierra/NATIVE-CGL.md "$res/port-notices/NATIVE-CGL.md"
 iconset="$work/rustudio.iconset"; mkdir -p "$iconset"
 for s in 16 32 128 256 512; do
     cp "assets/icons/rustudio-$s.png" "$iconset/icon_${s}x${s}.png"
@@ -74,10 +87,10 @@ version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 python3 - "$version" "$app/Contents/Info.plist" <<'PY'
 import plistlib,sys
 with open('tools/macos/Info.plist','rb') as f: p=plistlib.load(f)
-p.update(CFBundleName="Rustudio Legacy",CFBundleDisplayName="Rustudio Legacy",
-         CFBundleIdentifier="org.rustudio.unofficial.high-sierra",LSMinimumSystemVersion="10.13",
+p.update(CFBundleName="Rustudio Native CGL Experimental",CFBundleDisplayName="Rustudio Native CGL Experimental",
+         CFBundleIdentifier="org.rustudio.unofficial.high-sierra-native-cgl",LSMinimumSystemVersion="10.13",
          CFBundleVersion=sys.argv[1],CFBundleShortVersionString=sys.argv[1],
-         LSEnvironment={"RUSTUDIO_NO_UPDATE_CHECK":"1"})
+         LSEnvironment={"RUSTUDIO_NO_UPDATE_CHECK":"1","WGPU_BACKEND":"gl"})
 with open(sys.argv[2],'wb') as f: plistlib.dump(p,f)
 PY
 plutil -lint "$app/Contents/Info.plist"
@@ -88,8 +101,15 @@ codesign --verify --deep --strict "$app"
 # Exercise the packaged app, not an unrelated developer build. No credentials,
 # network sessions or physical GPU/High Sierra runtime are implied by this.
 python3 tools/macos-legacy/smoke.py "$mac/rustudio" "$report/play.json" | tee "$report/smoke.txt"
-basename="rustudio-${version}-experimental-macos10.13-x86_64"
-(cd "$work/stage" && ditto -c -k --keepParent 'Rustudio Legacy.app' "$dist/$basename.zip")
+# Compile the real render regression, but do not claim a GPU pass on a CI VM.
+# This uses the same legacy backend feature and pinned dependency graph.
+if [[ ${RUSTUDIO_CI_COMPILE_GL_TEST:-0} = 1 ]]; then
+  cargo "+$toolchain" test --release --locked --target "$target" -p rustudio-render \
+    --features egui-wgpu/legacy-macos-angle,rustudio-core/legacy-macos-320m \
+    --test opengl --no-run 2>&1 | tee "$report/render-test-compile.log"
+fi
+basename="rustudio-${version}-native-CGL-experimental-macos10.13-x86_64"
+(cd "$work/stage" && ditto -c -k --keepParent 'Rustudio Native CGL Experimental.app' "$dist/$basename.zip")
 unzip -tq "$dist/$basename.zip"
 # Distribute exact applied source + Cargo dependencies with each candidate. No
 # .git, author credentials, CI home, caches or compiler output in the archive.

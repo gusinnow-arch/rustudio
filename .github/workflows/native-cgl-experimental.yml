@@ -1,0 +1,52 @@
+name: Rustudio Native CGL experimental Intel candidate
+
+on:
+  push:
+    branches: ['lab/native-cgl']
+    paths:
+      - '.github/workflows/native-cgl-experimental.yml'
+      - 'tools/macos/high-sierra/**'
+      - 'tools/macos-legacy/**'
+      - 'crates/rustudio-render/**'
+      - 'src/lib.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-cgl-experimental
+  cancel-in-progress: false
+
+jobs:
+  editor-native-cgl:
+    if: github.ref == 'refs/heads/lab/native-cgl'
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUSTUDIO_CI_COMPILE_GL_TEST: 1
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install same pinned rustc as upstream desktop CI
+        run: rustup toolchain install 1.101.0 --profile minimal --target x86_64-apple-darwin
+      - name: Build native CGL editor, validate package, compile renderer regression
+        run: bash tools/macos-legacy/build.sh
+      - name: Keep build diagnostics (not a release)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Rustudio-Native-CGL-diagnostics-NOT-a-release
+          path: dist/high-sierra/report/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload audited experimental binary and corresponding source
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Rustudio-Native-CGL-experimental-Intel-and-source
+          path: dist/high-sierra/packages/
+          if-no-files-found: error
+          retention-days: 7

@@ -1560,7 +1560,7 @@ pub fn run() -> eframe::Result<()> {
     studio_settings::apply_graphics_mode(&mut wgpu_options);
     #[cfg(all(feature = "legacy-macos-gl", target_os = "macos", target_arch = "x86_64"))]
     if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        // This profile requires a real GLES-on-desktop-OpenGL implementation.
+        // This profile uses the native accelerated CGL desktop-OpenGL backend.
         // Never silently swap a user's GPU requirement for Metal or a CPU renderer.
         setup.instance_descriptor.backends = egui_wgpu::wgpu::Backends::GL;
         setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
@@ -1568,7 +1568,7 @@ pub fn run() -> eframe::Result<()> {
             for adapter in ranked {
                 let info = adapter.get_info();
                 let name = info.name.to_ascii_lowercase();
-                let software = ["software", "swiftshader", "llvmpipe", "softpipe", "swrast"]
+                let software = ["software", "swiftshader", "llvmpipe", "softpipe", "swrast", "angle"]
                     .iter().any(|marker| name.contains(*marker));
                 if info.backend == egui_wgpu::wgpu::Backend::Gl
                     && info.device_type != egui_wgpu::wgpu::DeviceType::Cpu
@@ -1577,7 +1577,7 @@ pub fn run() -> eframe::Result<()> {
                     return Ok(adapter);
                 }
             }
-            Err("No hardware OpenGL adapter for the legacy window. An Intel-compatible EGL/CGL bridge and an OpenGL-capable display are required. No Metal or CPU fallback was used.".into())
+            Err("No native hardware OpenGL 3.3 adapter for the legacy CGL window. No ANGLE, Metal or CPU fallback was used.".into())
         }));
     }
     // --headless / --no-render: no window at all (src/offscreen.rs).

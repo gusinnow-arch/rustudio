@@ -38,10 +38,10 @@ bash tools/macos-legacy/build.sh
 ```
 
 By default build output goes to a new `dist/high-sierra/` directory.
-The candidate is built with `--features legacy-macos-gl`. This enables the legacy profile but does not bundle an EGL/CGL bridge; see `tools/macos/legacy/angle-cgl-lab.md`. A successful headless test is not a GUI launch.
+The native-CGL-experimental candidate is built with `--features legacy-macos-gl`. The SHA-pinned wgpu-hal source overlay replaces the macOS EGL backend with native accelerated desktop CGL; see `tools/macos/high-sierra/NATIVE-CGL.md`. No historical ANGLE dylibs are bundled and the legacy app explicitly selects only a hardware GL adapter. A successful headless test or compiled render regression is not a GUI launch. The physical GeForce 320M native probe already passed; the integrated editor still requires actual testing.
 
 The application build starts from a clean Git archive, materializes the pinned
-high-sierra CPAL patch in a disposable copy, compiles the desktop executable
+high-sierra CPAL patch and pinned native CGL HAL overlay in a disposable copy, runs the shadow allocation regression, compiles the desktop executable
 only with target-specific baseline x86-64 Rust and C/C++ settings, and does
 not change your checkout or CPU's security settings. A local page-probing
 implementation preserves guard-page checks instead of relying on a newer
