@@ -178,6 +178,8 @@ impl Drop for Inner {
 #[derive(Clone)]
 pub struct AdapterContext {
     inner: Arc<Mutex<Inner>>,
+    // Immutable identity; querying ownership while a GL guard is held must not lock.
+    raw: usize,
 }
 
 impl core::fmt::Debug for AdapterContext {
@@ -188,11 +190,11 @@ impl core::fmt::Debug for AdapterContext {
 
 impl AdapterContext {
     pub fn is_owned(&self) -> bool {
-        self.inner.lock().native.is_some()
+        self.raw != 0
     }
 
     pub fn raw_context(&self) -> *mut c_void {
-        self.inner.lock().native.as_ref().map_or(ptr::null_mut(), |n| n.raw)
+        self.raw as *mut c_void
     }
 
     fn lock_inner(&self) -> MutexGuard<'_, Inner> {
@@ -413,7 +415,7 @@ impl crate::Instance for Instance {
         let fail = |message: &str| crate::InstanceError::new(message.into());
         let attrs = [
             PFA_OPENGL_PROFILE, PROFILE_3_2_CORE, PFA_ACCELERATED, PFA_NO_RECOVERY,
-            PFA_DOUBLE_BUFFER, PFA_COLOR_SIZE, 24, PFA_ALPHA_SIZE, 8,
+            PFA_DOUBLE_BUFFER, PFA_COLOR_SIZE, 32, PFA_ALPHA_SIZE, 8,
             PFA_DEPTH_SIZE, 0, PFA_STENCIL_SIZE, 0, 0,
         ];
         let native = autoreleasepool(|_| unsafe {
@@ -465,18 +467,14 @@ impl crate::Instance for Instance {
         log::info!("Native CGL R/RG/RGBA16F render+blend checks: {half_float_color}");
         // Desktop GL converts into sRGB attachments only when this is enabled.
         unsafe { gl.enable(glow::FRAMEBUFFER_SRGB) };
-        let interval = 1i32;
-        let e = unsafe { CGLSetParameter(native.raw, CP_SWAP_INTERVAL, &interval) };
-        if e != 0 {
-            return Err(crate::InstanceError::new(alloc::format!("CGL FIFO swap interval: {e}")));
-        }
+        let raw_id = native.raw as usize;
         log::info!("Native CGL backend: {renderer}; OpenGL {version}");
         // No context remains current outside a guard. Store exactly one glow
         // instance and context for all adapters and render/device calls.
         let gl = ManuallyDrop::new(gl);
         drop(current);
         Ok(Self {
-            context: AdapterContext { inner: Arc::new(Mutex::new(Inner {
+            context: AdapterContext { raw: raw_id, inner: Arc::new(Mutex::new(Inner {
                 gl, native: Some(native), _library: Some(library), half_float_color: Some(half_float_color),
             })) },
             options: desc.backend_options.gl.clone(),
@@ -519,7 +517,7 @@ impl super::Adapter {
         fun: impl FnMut(&str) -> *const c_void, options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
         let gl = unsafe { glow::Context::from_loader_function(fun) };
-        unsafe { Self::expose(AdapterContext { inner: Arc::new(Mutex::new(Inner {
+        unsafe { Self::expose(AdapterContext { raw: 0, inner: Arc::new(Mutex::new(Inner {
             gl: ManuallyDrop::new(gl), native: None, _library: None, half_float_color: None,
         })) }, options) }
     }
@@ -591,6 +589,14 @@ impl Surface {
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().ok_or(crate::SurfaceError::Lost)?;
         unsafe {
+            // The context has an actual drawable now. Don't require a swap
+            // interval on a surfaceless offscreen adapter; require FIFO here.
+            let interval = 1i32;
+            let e = CGLSetParameter(raw, CP_SWAP_INTERVAL, &interval);
+            if e != 0 {
+                log::error!("CGL FIFO swap interval failed: {e}");
+                return Err(crate::SurfaceError::Lost);
+            }
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
                 return Err(crate::SurfaceError::Lost);
@@ -717,7 +723,8 @@ impl Drop for Surface {
     fn drop(&mut self) {
         // Normally core already unconfigured the surface. Still dispose a raw
         // HAL caller's leftover resources and detach the view safely.
-        if self.swapchain.read().is_some() {
+        let configured = self.swapchain.read().is_some();
+        if configured {
             let gl = self.context.lock();
             self.clear_swapchain(&gl);
         }
