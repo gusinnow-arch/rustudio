@@ -42,9 +42,19 @@ fn renderer_builds_on_opengl() {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let Ok(adapter) = rustudio_render::gpu_caps::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        assert_ne!(std::env::var("RUSTUDIO_TEST_REQUIRE_GL").as_deref(), Ok("1"),
+            "required native OpenGL adapter is unavailable");
         eprintln!("no OpenGL adapter here: skipped");
         return;
     };
+    if std::env::var("RUSTUDIO_TEST_REQUIRE_GL").as_deref() == Ok("1") {
+        let info = adapter.get_info();
+        assert_eq!(info.backend, wgpu::Backend::Gl);
+        let name = info.name.to_ascii_lowercase();
+        assert!(!["software", "llvmpipe", "swiftshader", "angle", "metal"]
+            .iter().any(|bad| name.contains(*bad)),
+            "hardware native OpenGL required, received {:?}", info);
+    }
     rustudio_render::render::gpu_check::build_and_draw(&instance, &adapter, None);
 
     // OpenGL uses a single GL context lock (1 s timeout on Windows WGL):
